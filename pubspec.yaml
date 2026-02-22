@@ -1,0 +1,60 @@
+name: botanika
+description: "Botanika – Scan real plants, grow digital pets."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.8.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # --- State Management ---
+  flutter_riverpod: ^2.6.1
+
+  # --- Backend / Database ---
+  supabase_flutter: ^2.8.4
+
+  # --- 3D Model Embedding (Spline via WebView) ---
+  webview_flutter: ^4.10.0
+
+  # --- GLB 3D Model Viewer (Dynamic Model Rendering) ---
+  model_viewer_plus: ^1.7.2
+
+  # --- Camera (for plant scanning) ---
+  image_picker: ^1.1.2
+
+  # --- HTTP (for Plant.id API calls) ---
+  http: ^1.2.2
+
+  # --- Image compression (compress photo before API call) ---
+  flutter_image_compress: ^2.3.0
+
+  # --- UUID generation ---
+  uuid: ^4.5.1
+
+  # --- Secure environment variables ---
+  flutter_dotenv: ^5.2.1
+
+  # --- Persistent storage (for device_id) ---
+  shared_preferences: ^2.3.3
+
+  # --- Icons ---
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  # --- Linting ---
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - .env
+    - assets/images/
+    - assets/spline/
+    - assets/animations/
