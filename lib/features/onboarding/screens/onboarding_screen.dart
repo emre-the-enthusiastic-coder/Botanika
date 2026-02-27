@@ -13,7 +13,7 @@ import '../../../core/models/plant_archetype.dart';
 import '../../../core/utils/test_gesture_detector.dart';
 import '../../../shared/widgets/game_bottom_nav.dart';
 import '../../../shared/widgets/gradient_background.dart';
-import '../../../services/plant_id_service.dart';
+import '../../../services/archetype_mapper.dart';
 import '../providers/onboarding_providers.dart';
 import '../widgets/scan_animation_dialog.dart';
 import '../widgets/poof_reveal_overlay.dart';
@@ -181,13 +181,17 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen>
       return;
     }
 
-    // 3. Show scan animation + Plant.id API call
+    // 3. Mocked AI Analysis (Temporary until Genkit is connected)
     notifier.setScanning();
     if (!mounted) return;
 
     _showScanDialog();
 
-    final detectedSpecies = await PlantIdService.identifyPlant(compressed);
+    // Simulating network delay for AI processing
+    await Future.delayed(const Duration(seconds: 2));
+    
+    // For now, always detect a cactus
+    const detectedSpecies = 'cactus';
     final species = _normalizeSpeciesForGameplay(detectedSpecies);
 
     // 4. Close scan dialog
@@ -214,7 +218,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen>
   ///
   /// The greenhouse/scenario loop currently supports: cactus, orchid, sansevieria.
   String _normalizeSpeciesForGameplay(String? detectedSpecies) {
-    final result = PlantIdService.mapSpeciesToArchetype(detectedSpecies);
+    final result = ArchetypeMapper.mapSpecies(detectedSpecies);
     switch (result.archetype) {
       case PlantArchetype.cactusType:
       case PlantArchetype.succulentType:

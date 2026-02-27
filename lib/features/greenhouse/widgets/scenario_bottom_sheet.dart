@@ -33,6 +33,7 @@ class _ScenarioBottomSheetState extends State<ScenarioBottomSheet> {
     setState(() => _chosen = option);
     // Instant local value — no network call
     Future.delayed(const Duration(milliseconds: 1500), () {
+      if (!mounted) return;
       widget.onChoose(option);
     });
   }

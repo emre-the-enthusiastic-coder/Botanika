@@ -166,7 +166,7 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => ScenarioBottomSheet(
+      builder: (sheetContext) => ScenarioBottomSheet(
         storyText: scenario['story_text'] ??
             _mockScenarios[_species]!['story_text']!,
         optionA: scenario['option_a'] ??
@@ -177,7 +177,10 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
         scenarioId: scenario['id'],
         communityPercentA: communityPct,
         onChoose: (chosen) {
-          Navigator.of(context).pop();
+          if (sheetContext.mounted) {
+            Navigator.of(sheetContext).pop();
+          }
+          if (!mounted) return;
           final traitDelta = chosen == 'a' ? 10 : -10;
           ref.read(greenhouseProvider.notifier).applyChoice(chosen, traitDelta);
         },
