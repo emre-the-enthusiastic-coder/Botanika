@@ -1,23 +1,31 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/plant_model.dart';
 import '../../../core/constants/app_constants.dart';
-import '../../../services/local_storage_service.dart';
-import '../../../services/local_scenario_service.dart';
-import '../../../services/archetype_mapper.dart';
 import '../../../core/utils/app_logger.dart';
+import '../../../services/guest_auth_service.dart';
+import '../../../services/local_scenario_service.dart';
+import '../../../services/local_storage_service.dart';
+import '../../../services/archetype_mapper.dart';
+import '../../../services/plant_repository.dart';
 
 // ── State ────────────────────────────────────────────────────
 
 class GreenhouseState {
   final PlantModel? plant;
+  final List<PlantModel> plants;
   final String speechText;
   final bool isWatering;
   final Map<String, String>? currentScenario;
 
   const GreenhouseState({
     this.plant,
+    this.plants = const [],
     this.speechText = '',
     this.isWatering = false,
     this.currentScenario,
@@ -25,12 +33,14 @@ class GreenhouseState {
 
   GreenhouseState copyWith({
     PlantModel? plant,
+    List<PlantModel>? plants,
     String? speechText,
     bool? isWatering,
     Map<String, String>? currentScenario,
   }) =>
       GreenhouseState(
         plant: plant ?? this.plant,
+        plants: plants ?? this.plants,
         speechText: speechText ?? this.speechText,
         isWatering: isWatering ?? this.isWatering,
         currentScenario: currentScenario ?? this.currentScenario,
@@ -42,60 +52,171 @@ class GreenhouseState {
 class GreenhouseNotifier extends StateNotifier<GreenhouseState> {
   GreenhouseNotifier() : super(const GreenhouseState());
 
+  StreamSubscription<PlantModel?>? _modelStream;
+
+  @override
+  void dispose() {
+    _modelStream?.cancel();
+    super.dispose();
+  }
+
   // ── Init ──────────────────────────────────────────────────
 
   /// Load existing plant from local storage (returning user).
   Future<bool> tryLoadSavedPlant() async {
+    PlantModel? localPlant;
     final saved = await LocalStorageService.loadPlant();
-    if (saved == null) return false;
-    final plant = PlantModel.fromMap(saved);
+    if (saved != null) {
+      localPlant = PlantModel.fromMap(saved);
+    }
+
+    final remotePlants = await _loadRemotePlants();
+    final mergedPlants = <PlantModel>[...remotePlants];
+
+    if (localPlant != null &&
+        !mergedPlants.any((plant) => plant.id == localPlant!.id)) {
+      mergedPlants.insert(0, localPlant);
+    }
+
+    if (mergedPlants.isEmpty) return false;
+
+    final activePlant = localPlant ?? mergedPlants.first;
     state = state.copyWith(
-      plant: plant,
-      speechText: _greetingFor(plant.speciesType),
+      plant: activePlant,
+      plants: mergedPlants,
+      speechText: _greetingFor(activePlant.speciesType),
     );
+
+    await LocalStorageService.savePlant(activePlant.toMap());
     return true;
   }
 
-  /// Create a brand-new plant and persist it locally.
-  /// Now resolves archetype via [ArchetypeMapper].
+  Future<List<PlantModel>> _loadRemotePlants() async {
+    try {
+      final uid = await GuestAuthService.ensureGuestUser()
+          .timeout(const Duration(seconds: 5));
+      final plants = await PlantRepository.fetchPlants(uid)
+          .timeout(const Duration(seconds: 5));
+      return plants;
+    } catch (e, st) {
+      AppLogger.warning('Could not load remote plants, using local fallback');
+      AppLogger.error('Remote plant load error', e, st);
+      return const [];
+    }
+  }
+
+  /// Listen to Firestore for real-time model status updates (Tier 2 ready).
+  void _listenToModelUpdates(String uid, String plantId) {
+    _modelStream?.cancel();
+    _modelStream = PlantRepository.streamPlant(uid, plantId).listen((updated) {
+      if (updated == null) return;
+      if (updated.has3dModel && state.plant?.modelStatus != '3d_ready') {
+        AppLogger.success('3D model ready for ${updated.customName}!');
+        final updatedPlants = state.plants
+            .map((p) => p.id == updated.id ? updated : p)
+            .toList();
+        state = state.copyWith(plant: updated, plants: updatedPlants);
+        LocalStorageService.savePlant(updated.toMap());
+      }
+    });
+  }
+
+  /// Trigger async 3D model generation via Genkit Cloud Function.
+  Future<void> _triggerModelGeneration(PlantModel plant, String uid) async {
+    final proxyUrl = dotenv.env['PLANT_ID_PROXY_URL'] ?? '';
+    if (proxyUrl.isEmpty) return;
+    // The 3D generation endpoint is at /generate3d
+    final genUrl = proxyUrl.replaceAll('identifyPlantProxy', 'generate3dProxy');
+    try {
+      await PlantRepository.markGenerating(uid: uid, plantId: plant.id);
+      final dio = Dio();
+      await dio.post(genUrl, data: {
+        'plantId': plant.id,
+        'uid': uid,
+        'speciesType': plant.speciesType,
+        'customName': plant.customName,
+      });
+      AppLogger.info('3D generation triggered for ${plant.customName}');
+    } catch (e, st) {
+      AppLogger.warning('3D generation trigger failed (non-fatal)');
+      AppLogger.error('generate3d error', e, st);
+    }
+  }
+
+  /// Create a brand-new plant in Firestore + local cache.
+  /// Immediately shows Tier 1 image, then triggers async 3D generation.
   Future<void> createPlant({
     required String species,
     required String customName,
   }) async {
-    // Resolve archetype for this species
     final archetypeResult = ArchetypeMapper.mapSpecies(species);
     final archetypeKey = ArchetypeMapper.archetypeToString(archetypeResult.archetype);
     final colorHex = archetypeResult.colorOverride != null
-        ? '#${archetypeResult.colorOverride!.value.toRadixString(16).substring(2)}'
+        ? '#${archetypeResult.colorOverride!.toARGB32().toRadixString(16).substring(2)}'
         : null;
 
-    AppLogger.info(
-      'Creating plant: $customName ($species) → archetype: $archetypeKey',
-    );
+    AppLogger.info('Creating plant: $customName ($species) → $archetypeKey');
 
-    final now = DateTime.now();
-    final plant = PlantModel(
-      id: const Uuid().v4(),
-      userId: 'local',
-      speciesType: species,
-      customName: customName,
-      waterLevel: 50,
-      traitScore: 0,
-      archetype: archetypeKey,
-      modelUrl: null,          // No custom model yet — uses archetype fallback
-      colorFilter: colorHex,
-      createdAt: now,
-      updatedAt: now,
-    );
+    String uid = const Uuid().v4(); // offline fallback id
+    PlantModel plant;
 
-    // Save to SharedPreferences immediately
+    try {
+      uid = await GuestAuthService.ensureGuestUser();
+      plant = await PlantRepository.createPlant(
+        uid: uid,
+        speciesType: species,
+        customName: customName,
+        archetype: archetypeKey,
+        colorFilter: colorHex,
+      );
+    } catch (e, st) {
+      AppLogger.warning('Firestore createPlant failed — offline plant created');
+      AppLogger.error('createPlant error', e, st);
+      final now = DateTime.now();
+      plant = PlantModel(
+        id: const Uuid().v4(),
+        userId: uid,
+        speciesType: species,
+        customName: customName,
+        archetype: archetypeKey,
+        colorFilter: colorHex,
+        modelStatus: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      );
+    }
+
     await LocalStorageService.savePlant(plant.toMap());
-    AppLogger.success('New plant created: $customName ($species) [archetype: $archetypeKey]');
+    AppLogger.success('Plant created locally: $customName [$archetypeKey]');
+
+    final updatedPlants = [
+      plant,
+      ...state.plants.where((p) => p.id != plant.id),
+    ];
 
     state = state.copyWith(
       plant: plant,
+      plants: updatedPlants,
       speechText: _greetingFor(species),
     );
+
+    // Tier 2: start real-time listener + trigger async 3D generation
+    _listenToModelUpdates(uid, plant.id);
+    _triggerModelGeneration(plant, uid); // fire-and-forget
+  }
+
+  Future<void> selectPlant(String plantId) async {
+    if (!state.plants.any((plant) => plant.id == plantId)) {
+      return;
+    }
+
+    final selected = state.plants.firstWhere((plant) => plant.id == plantId);
+
+    state = state.copyWith(
+      plant: selected,
+      speechText: _greetingFor(selected.speciesType),
+    );
+    await LocalStorageService.savePlant(selected.toMap());
   }
 
   // ── Core Loop ─────────────────────────────────────────────
@@ -111,15 +232,31 @@ class GreenhouseNotifier extends StateNotifier<GreenhouseState> {
     if (state.plant == null) return;
 
     final watered = state.plant!.water(AppConstants.waterPerTap);
+    final updatedPlants = state.plants
+        .map((plant) => plant.id == watered.id ? watered : plant)
+        .toList();
+
     state = state.copyWith(
       plant: watered,
+      plants: updatedPlants,
       isWatering: false,
       speechText: _waterReactionFor(watered.speciesType),
     );
 
-    // Persist only water_level — O(1) local write, instant
-    await LocalStorageService.updatePlantField(
-        'water_level', watered.waterLevel);
+    await LocalStorageService.savePlant(watered.toMap());
+
+    try {
+      final uid = await GuestAuthService.ensureGuestUser()
+          .timeout(const Duration(seconds: 3));
+      await PlantRepository.updateWaterLevel(
+        uid: uid,
+        plantId: watered.id,
+        newLevel: watered.waterLevel,
+      );
+    } catch (e, st) {
+      AppLogger.warning('Failed to sync water level to Firestore (non-fatal)');
+      AppLogger.error('updateWaterLevel error', e, st);
+    }
   }
 
   /// Pick a random scenario from local content.
@@ -144,13 +281,30 @@ class GreenhouseNotifier extends StateNotifier<GreenhouseState> {
     if (state.plant == null) return;
 
     final updated = state.plant!.adjustTrait(traitDelta);
+    final updatedPlants = state.plants
+        .map((plant) => plant.id == updated.id ? updated : plant)
+        .toList();
+
     state = state.copyWith(
       plant: updated,
+      plants: updatedPlants,
       speechText: _choiceReactionFor(updated.speciesType, chosenOption),
     );
 
-    await LocalStorageService.updatePlantField(
-        'trait_score', updated.traitScore);
+    await LocalStorageService.savePlant(updated.toMap());
+
+    try {
+      final uid = await GuestAuthService.ensureGuestUser()
+          .timeout(const Duration(seconds: 3));
+      await PlantRepository.updateTraitScore(
+        uid: uid,
+        plantId: updated.id,
+        newScore: updated.traitScore,
+      );
+    } catch (e, st) {
+      AppLogger.warning('Failed to sync trait score to Firestore (non-fatal)');
+      AppLogger.error('updateTraitScore error', e, st);
+    }
   }
 
   /// Update speech bubble directly.
@@ -161,9 +315,12 @@ class GreenhouseNotifier extends StateNotifier<GreenhouseState> {
     if (state.plant == null) return;
 
     final updated = state.plant!.withModelUrl(url);
-    state = state.copyWith(plant: updated);
+    final updatedPlants = state.plants
+        .map((plant) => plant.id == updated.id ? updated : plant)
+        .toList();
+    state = state.copyWith(plant: updated, plants: updatedPlants);
 
-    await LocalStorageService.updatePlantField('model_url', url);
+    await LocalStorageService.savePlant(updated.toMap());
     AppLogger.success('Custom 3D model URL set: $url');
   }
 

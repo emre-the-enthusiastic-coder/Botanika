@@ -1,12 +1,6 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
-
-/// Singleton accessor for the Supabase client instance.
-class SupabaseService {
-  SupabaseService._();
-
-  static SupabaseClient get client => Supabase.instance.client;
-
-  // ── Convenience: current session / user ───────────────────
-  static Session? get currentSession => client.auth.currentSession;
-  static User? get currentUser => client.auth.currentUser;
-}
+// supabase_service.dart — REMOVED
+// Supabase has been replaced with Firebase Firestore.
+// See: lib/core/utils/firestore_service.dart
+//
+// This file is kept as a placeholder to avoid broken imports during migration.
+// TODO: Remove all remaining references and delete this file.

@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:http/http.dart' as http;
+
+import 'package:dio/dio.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 import '../core/constants/app_constants.dart';
 import '../core/models/plant_archetype.dart';
+import '../core/utils/api_client.dart';
 import '../core/utils/app_logger.dart';
 import 'archetype_mapper.dart';
 
@@ -16,36 +19,46 @@ class PlantIdService {
   /// Returns the species common name (lowercase) or `null` on failure.
   static Future<String?> identifyPlant(Uint8List imageBytes) async {
     try {
-      final base64Image = base64Encode(imageBytes);
+      final proxyUrl = AppConstants.plantIdProxyUrl.trim();
+      if (proxyUrl.isEmpty) {
+        AppLogger.error('Plant.id proxy URL is missing. Set PLANT_ID_PROXY_URL in .env');
+        return null;
+      }
 
-      final response = await http.post(
-        Uri.parse('${AppConstants.plantIdBaseUrl}/identification'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Api-Key': AppConstants.plantIdApiKey,
+      final base64Image = base64Encode(imageBytes);
+      final currentUser = FirebaseAuth.instance.currentUser;
+      final idToken = await currentUser?.getIdToken();
+
+      final response = await ApiClient.instance.post(
+        proxyUrl,
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            if (idToken != null) 'Authorization': 'Bearer $idToken',
+          },
+        ),
+        data: {
+          'imageBase64': base64Image,
         },
-        body: jsonEncode({
-          'images': [base64Image],
-          'similar_images': false,
-        }),
       );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final suggestions = (data['result']?['classification']?['suggestions'] as List?)
-            ?? [];
+        final dynamic responseData = response.data;
+        final data = responseData is Map<String, dynamic>
+            ? responseData
+            : jsonDecode(responseData as String) as Map<String, dynamic>;
+        final species = data['species'] as String?;
 
-        if (suggestions.isNotEmpty) {
-          final topMatch = suggestions.first['name'] as String?;
-          AppLogger.success('Plant identified: $topMatch');
-          return topMatch?.toLowerCase();
+        if (species != null && species.isNotEmpty) {
+          AppLogger.success('Plant identified via proxy: $species');
+          return species.toLowerCase();
         }
       }
 
-      AppLogger.error('Plant.id response: ${response.statusCode}');
+      AppLogger.error('Plant proxy response: ${response.statusCode}');
       return null;
     } catch (e, st) {
-      AppLogger.error('Plant identification failed', e, st);
+      AppLogger.error('Plant identification via proxy failed', e, st);
       return null;
     }
   }

@@ -3,32 +3,32 @@ import 'package:model_viewer_plus/model_viewer_plus.dart';
 
 import '../../../core/models/plant_archetype.dart';
 import '../../../core/utils/app_logger.dart';
-import '../../../services/archetype_mapper.dart';
-import 'spline_character_view.dart';
 
-/// Dynamic 3D model viewer widget.
+/// Smart plant display widget with three tiers:
 ///
-/// Accepts any `.glb` URL (remote or asset) and renders via model_viewer_plus.
-/// Falls back to the animated 2D [SplineCharacterView] when no GLB is available.
+///   Tier 1 — [modelStatus == 'pending']
+///     Shows a static illustration (assets/images/plant_sprout.png).
+///     Displayed instantly — no loading time, always works offline.
+///
+///   Generating — [modelStatus == 'generating']
+///     Shows Tier 1 image + a "3D model being crafted" badge overlay.
+///
+///   Tier 2 — [modelStatus == '3d_ready', glbUrl != null]
+///     Renders the personalised GLB from Firebase Storage via model_viewer_plus.
+///     Fades in when the Firestore stream notifies that the model is ready.
 class DynamicModelViewer extends StatelessWidget {
-  /// Remote or asset GLB URL. If null, shows 2D fallback.
   final String? glbUrl;
-
-  /// Archetype for fallback rendering and model resolution.
+  final String modelStatus; // 'pending' | 'generating' | '3d_ready'
   final PlantArchetype archetype;
-
-  /// Species key for 2D fallback character selection.
   final String species;
-
-  /// Optional color tint to apply over the model background.
   final Color? colorTint;
-
   final double width;
   final double height;
 
   const DynamicModelViewer({
     super.key,
     this.glbUrl,
+    this.modelStatus = 'pending',
     required this.archetype,
     this.species = 'cactus',
     this.colorTint,
@@ -38,20 +38,54 @@ class DynamicModelViewer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // ── If we have a GLB URL, render the 3D model ────────────
-    if (glbUrl != null && glbUrl!.isNotEmpty) {
+    // Tier 2: personalised 3D model ready
+    if (modelStatus == '3d_ready' && glbUrl != null && glbUrl!.isNotEmpty) {
       return _build3DViewer();
     }
 
-    // ── Fallback: show animated 2D character ─────────────────
-    return _build2DFallback();
+    // Tier 1 + generating: show illustration (with optional badge)
+    return _buildTier1(isGenerating: modelStatus == 'generating');
   }
+
+  // ── Tier 1 ────────────────────────────────────────────────
+
+  Widget _buildTier1({bool isGenerating = false}) {
+    return SizedBox(
+      width: width,
+      height: height,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          // Animated entrance
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0.85, end: 1.0),
+            duration: const Duration(milliseconds: 600),
+            curve: Curves.elasticOut,
+            builder: (_, scale, child) =>
+                Transform.scale(scale: scale, child: child),
+            child: _PlantIllustration(
+              species: species,
+              width: width,
+              height: height,
+              colorTint: colorTint,
+            ),
+          ),
+
+          // Generating badge — bottom of the card
+          if (isGenerating)
+            Positioned(
+              bottom: 12,
+              child: _GeneratingBadge(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ── Tier 2 ────────────────────────────────────────────────
 
   Widget _build3DViewer() {
     AppLogger.info('DynamicModelViewer: Rendering GLB → $glbUrl');
-
-    final isRemote = glbUrl!.startsWith('http');
-
     return SizedBox(
       width: width,
       height: height,
@@ -59,7 +93,6 @@ class DynamicModelViewer extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         child: Stack(
           children: [
-            // ── Model Viewer ────────────────────────────────
             ModelViewer(
               src: glbUrl!,
               alt: 'Plant 3D model',
@@ -69,11 +102,9 @@ class DynamicModelViewer extends StatelessWidget {
               cameraControls: true,
               disableZoom: false,
               backgroundColor: Colors.transparent,
-              // Only set loading to eager for remote models
-              loading: isRemote ? Loading.eager : Loading.auto,
+              loading: Loading.eager,
             ),
 
-            // ── Color tint overlay ──────────────────────────
             if (colorTint != null)
               Positioned.fill(
                 child: IgnorePointer(
@@ -86,74 +117,217 @@ class DynamicModelViewer extends StatelessWidget {
                 ),
               ),
 
-            // ── Loading indicator ───────────────────────────
-            if (isRemote)
-              Positioned.fill(
-                child: _LoadingOverlay(),
+            // Short loading overlay while model_viewer loads the GLB
+            Positioned.fill(child: _ModelLoadingOverlay()),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Plant Illustration (Tier 1) ───────────────────────────────
+
+class _PlantIllustration extends StatefulWidget {
+  final String species;
+  final double width;
+  final double height;
+  final Color? colorTint;
+
+  const _PlantIllustration({
+    required this.species,
+    required this.width,
+    required this.height,
+    this.colorTint,
+  });
+
+  @override
+  State<_PlantIllustration> createState() => _PlantIllustrationState();
+}
+
+class _PlantIllustrationState extends State<_PlantIllustration>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _bounce;
+  late final Animation<double> _offset;
+
+  @override
+  void initState() {
+    super.initState();
+    _bounce = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat(reverse: true);
+    _offset = Tween<double>(begin: -6, end: 6).animate(
+      CurvedAnimation(parent: _bounce, curve: Curves.easeInOut),
+    );
+  }
+
+  @override
+  void dispose() {
+    _bounce.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _offset,
+      builder: (_, child) => Transform.translate(
+        offset: Offset(0, _offset.value),
+        child: child,
+      ),
+      child: Container(
+        width: widget.width,
+        height: widget.height,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          color: _bgColor(widget.species).withValues(alpha: 0.15),
+          border: Border.all(
+            color: _bgColor(widget.species).withValues(alpha: 0.3),
+            width: 1.5,
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Image.asset(
+              'assets/images/plant_sprout.png',
+              width: widget.width * 0.7,
+              height: widget.height * 0.62,
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => Icon(
+                Icons.local_florist_rounded,
+                size: widget.height * 0.4,
+                color: _bgColor(widget.species),
               ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              _label(widget.species),
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: _bgColor(widget.species),
+                letterSpacing: 0.3,
+              ),
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _build2DFallback() {
-    // Map archetype to a drawable species for the 2D painter
-    final fallbackSpecies = _archetype2DSpecies(archetype);
-
-    return SplineCharacterView(
-      splineUrl: 'placeholder',
-      species: fallbackSpecies,
-      width: width,
-      height: height,
-    );
+  Color _bgColor(String species) {
+    switch (species) {
+      case 'cactus':
+        return const Color(0xFF6DBF67);
+      case 'orchid':
+        return const Color(0xFFCE93D8);
+      default:
+        return const Color(0xFF4CAF50);
+    }
   }
 
-  /// Map archetype to the closest available 2D character.
-  /// SplineCharacterView supports: 'cactus', 'orchid', 'sansevieria'
-  String _archetype2DSpecies(PlantArchetype archetype) {
-    switch (archetype) {
-      case PlantArchetype.cactusType:
-        return 'cactus';
-      case PlantArchetype.floweringType:
-        return 'orchid';
-      case PlantArchetype.leafyType:
-        return 'sansevieria';
-      case PlantArchetype.vineType:
-        return 'orchid';     // vine → flowering-like visual
-      case PlantArchetype.succulentType:
-        return 'cactus';     // succulent → cactus-like visual
-      case PlantArchetype.treeType:
-        return 'sansevieria'; // tree → leafy-like visual
+  String _label(String species) {
+    switch (species) {
+      case 'cactus':   return '🌵  Your Cactus';
+      case 'orchid':   return '🌸  Your Orchid';
+      default:         return '🌿  Your Plant';
     }
   }
 }
 
-/// Animated loading overlay shown while a remote GLB model loads.
-class _LoadingOverlay extends StatefulWidget {
+// ── Generating Badge ──────────────────────────────────────────
+
+class _GeneratingBadge extends StatefulWidget {
   @override
-  State<_LoadingOverlay> createState() => _LoadingOverlayState();
+  State<_GeneratingBadge> createState() => _GeneratingBadgeState();
 }
 
-class _LoadingOverlayState extends State<_LoadingOverlay>
+class _GeneratingBadgeState extends State<_GeneratingBadge>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _opacity;
+  late final AnimationController _pulse;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulse = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: Tween<double>(begin: 0.6, end: 1.0)
+          .animate(CurvedAnimation(parent: _pulse, curve: Curves.easeInOut)),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: const Color(0xFF2E7D32),
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF4CAF50).withValues(alpha: 0.4),
+              blurRadius: 8,
+            ),
+          ],
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 10,
+              height: 10,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.5,
+                color: Colors.white,
+              ),
+            ),
+            SizedBox(width: 7),
+            Text(
+              'Crafting your 3D model…',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.2,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Tier 2 Loading Overlay ────────────────────────────────────
+
+class _ModelLoadingOverlay extends StatefulWidget {
+  @override
+  State<_ModelLoadingOverlay> createState() => _ModelLoadingOverlayState();
+}
+
+class _ModelLoadingOverlayState extends State<_ModelLoadingOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
   bool _visible = true;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
+    _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 1000),
     )..repeat(reverse: true);
 
-    _opacity = Tween<double>(begin: 0.3, end: 1.0).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
-    );
-
-    // Auto-hide after 5 seconds (model should be loaded by then)
     Future.delayed(const Duration(seconds: 5), () {
       if (mounted) setState(() => _visible = false);
     });
@@ -161,43 +335,38 @@ class _LoadingOverlayState extends State<_LoadingOverlay>
 
   @override
   void dispose() {
-    _controller.dispose();
+    _ctrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     if (!_visible) return const SizedBox.shrink();
-
     return Center(
       child: FadeTransition(
-        opacity: _opacity,
+        opacity: Tween<double>(begin: 0.4, end: 1.0)
+            .animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut)),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
           decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.5),
-            borderRadius: BorderRadius.circular(16),
+            color: Colors.black.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(14),
           ),
           child: const Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               SizedBox(
-                width: 18,
-                height: 18,
+                width: 16,
+                height: 16,
                 child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Colors.white,
-                ),
+                    strokeWidth: 2, color: Colors.white),
               ),
               SizedBox(width: 10),
-              Text(
-                'Loading 3D model...',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
+              Text('Loading 3D model…',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600)),
             ],
           ),
         ),

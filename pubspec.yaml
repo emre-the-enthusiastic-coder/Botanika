@@ -13,8 +13,14 @@ dependencies:
   # --- State Management ---
   flutter_riverpod: ^2.6.1
 
-  # --- Backend / Database ---
-  supabase_flutter: ^2.8.4
+  # --- Firebase (Full Suite — Auth + Firestore + Storage + Crashlytics + Messaging) ---
+  firebase_core: ^3.8.0
+  firebase_auth: ^5.3.0
+  cloud_firestore: ^5.6.0
+  firebase_storage: ^12.3.7
+  firebase_crashlytics: ^4.2.0
+  firebase_messaging: ^15.2.4
+  google_sign_in: ^6.2.1
 
   # --- 3D Model Embedding (Spline via WebView) ---
   webview_flutter: ^4.10.0
@@ -25,8 +31,13 @@ dependencies:
   # --- Camera (for plant scanning) ---
   image_picker: ^1.1.2
 
-  # --- HTTP (for Plant.id API calls) ---
-  http: ^1.2.2
+  # --- HTTP Client ---
+  dio: ^5.7.0
+
+  # --- HTTP Logging & Debugging ---
+  talker: ^4.9.3
+  talker_flutter: ^4.9.3
+  talker_dio_logger: ^4.9.3
 
   # --- Image compression (compress photo before API call) ---
   flutter_image_compress: ^2.3.0
@@ -37,7 +48,7 @@ dependencies:
   # --- Secure environment variables ---
   flutter_dotenv: ^5.2.1
 
-  # --- Persistent storage (for device_id) ---
+  # --- Persistent storage (local cache + device_id) ---
   shared_preferences: ^2.3.3
 
   # --- Icons ---

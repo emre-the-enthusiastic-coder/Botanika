@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/routing/app_router.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/app_logger.dart';
+import '../../../core/utils/test_gesture_detector.dart';
+import '../../../shared/widgets/game_bottom_nav.dart';
 import '../../../shared/widgets/gradient_background.dart';
 import '../../../shared/widgets/speech_bubble.dart';
 import '../providers/greenhouse_providers.dart';
@@ -10,7 +14,6 @@ import '../widgets/water_level_bar.dart';
 import '../widgets/water_button.dart';
 import '../widgets/scenario_bottom_sheet.dart';
 import '../../../services/archetype_mapper.dart';
-import '../../../core/models/plant_archetype.dart';
 
 /// Greenhouse Screen — local-first, zero network calls in the UI loop.
 class GreenhouseScreen extends ConsumerStatefulWidget {
@@ -24,7 +27,9 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
   String _species = 'cactus';
   bool _showNameDialog = true;
   bool _isInitializing = true;
+  bool _didInit = false;
   final _nameController = TextEditingController();
+  final PageController _plantPageController = PageController();
 
   // Mock scenario fallback keys match LocalScenarioService field names
   static const Map<String, Map<String, String>> _mockScenarios = {
@@ -53,34 +58,48 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_didInit) return;
+
     final args =
         ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
     if (args != null) {
       _species = args['species'] as String? ?? 'cactus';
     }
+    _didInit = true;
     _initializeScreen();
   }
 
   @override
   void dispose() {
+    _plantPageController.dispose();
     _nameController.dispose();
     super.dispose();
   }
 
   /// Try to load a returning user's plant from local storage.
   Future<void> _initializeScreen() async {
-    final notifier = ref.read(greenhouseProvider.notifier);
-    final hasPlant = await notifier.tryLoadSavedPlant();
-    if (mounted) {
-      setState(() {
-        _showNameDialog = !hasPlant;
-        _isInitializing = false;
-        if (hasPlant) {
-          // Sync species from loaded plant
-          final plant = ref.read(greenhouseProvider).plant;
-          if (plant != null) _species = plant.speciesType;
-        }
-      });
+    try {
+      final notifier = ref.read(greenhouseProvider.notifier);
+      final hasPlant = await notifier.tryLoadSavedPlant()
+          .timeout(const Duration(seconds: 7));
+      if (mounted) {
+        setState(() {
+          _showNameDialog = !hasPlant;
+          _isInitializing = false;
+          if (hasPlant) {
+            final plant = ref.read(greenhouseProvider).plant;
+            if (plant != null) _species = plant.speciesType;
+          }
+        });
+      }
+    } catch (e, st) {
+      AppLogger.error('_initializeScreen failed — forcing UI unlock', e, st);
+      if (mounted) {
+        setState(() {
+          _isInitializing = false;
+          _showNameDialog = true; // Show name dialog as safe fallback
+        });
+      }
     }
   }
 
@@ -166,15 +185,6 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
     );
   }
 
-  /// Resolve the archetype for the current species.
-  PlantArchetype _resolveArchetype() {
-    final plant = ref.read(greenhouseProvider).plant;
-    if (plant != null) {
-      return ArchetypeMapper.archetypeFromString(plant.archetype);
-    }
-    return ArchetypeMapper.mapSpecies(_species).archetype;
-  }
-
   // ── Build ──────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
@@ -192,8 +202,10 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
       );
     }
 
-    return Scaffold(
-      body: GradientBackground(
+    return TestGestureDetector(
+      child: Scaffold(
+        bottomNavigationBar: const GameBottomNav(currentRoute: AppRouter.greenhouse),
+        body: GradientBackground(
         child: SafeArea(
           child: Stack(
             children: [
@@ -218,6 +230,9 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
                   if (plant != null)
                     WaterLevelBar(level: plant.waterLevel),
 
+                  if (ghState.plants.isNotEmpty)
+                    _buildPlantCarousel(ghState),
+
                   const SizedBox(height: 12),
 
                   // ── Speech Bubble ──────────────────────
@@ -234,18 +249,7 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
 
                   // ── Dynamic 3D / 2D Character ──────────
                   Expanded(
-                    child: Center(
-                      child: DynamicModelViewer(
-                        glbUrl: plant?.modelUrl,
-                        archetype: _resolveArchetype(),
-                        species: _species,
-                        colorTint: plant?.colorFilter != null
-                            ? _parseColor(plant!.colorFilter!)
-                            : null,
-                        width: 280,
-                        height: 300,
-                      ),
-                    ),
+                    child: _buildSwipePlantViewer(ghState),
                   ),
 
                   // ── Water Button ───────────────────────
@@ -267,6 +271,148 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
           ),
         ),
       ),
+    ),
+  );
+}
+
+  Widget _buildPlantCarousel(GreenhouseState ghState) {
+    final activePlantId = ghState.plant?.id;
+
+    return SizedBox(
+      height: 76,
+      child: ListView.separated(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        scrollDirection: Axis.horizontal,
+        itemCount: ghState.plants.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 10),
+        itemBuilder: (context, index) {
+          final listPlant = ghState.plants[index];
+          final isActive = listPlant.id == activePlantId;
+
+          return GestureDetector(
+            onTap: () async {
+              await _plantPageController.animateToPage(
+                index,
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+              );
+
+              await ref.read(greenhouseProvider.notifier).selectPlant(listPlant.id);
+              if (!mounted) return;
+              setState(() {
+                _species = listPlant.speciesType;
+                _showNameDialog = false;
+              });
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: isActive
+                    ? const Color(0xFF4CAF50)
+                    : Colors.white.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: isActive
+                      ? const Color(0xFF2E7D32)
+                      : Colors.white,
+                  width: isActive ? 2 : 1,
+                ),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _speciesEmoji(listPlant.speciesType),
+                    style: const TextStyle(fontSize: 18),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    listPlant.customName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: isActive ? Colors.white : const Color(0xFF1B1B1F),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildSwipePlantViewer(GreenhouseState ghState) {
+    final plants = ghState.plants;
+
+    if (plants.isEmpty && ghState.plant != null) {
+      final active = ghState.plant!;
+      return Center(
+        child: DynamicModelViewer(
+          glbUrl: active.modelUrl,
+          archetype: ArchetypeMapper.archetypeFromString(active.archetype),
+          species: active.speciesType,
+          colorTint: active.colorFilter != null ? _parseColor(active.colorFilter!) : null,
+          width: 280,
+          height: 300,
+        ),
+      );
+    }
+
+    if (plants.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final activeId = ghState.plant?.id;
+    final activeIndex = activeId == null
+        ? 0
+        : plants.indexWhere((plant) => plant.id == activeId).clamp(0, plants.length - 1);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_plantPageController.hasClients) return;
+      final currentPage = (_plantPageController.page ?? _plantPageController.initialPage.toDouble()).round();
+      if (currentPage != activeIndex) {
+        _plantPageController.jumpToPage(activeIndex);
+      }
+    });
+
+    return PageView.builder(
+      controller: _plantPageController,
+      itemCount: plants.length,
+      onPageChanged: (index) async {
+        final selected = plants[index];
+        await ref.read(greenhouseProvider.notifier).selectPlant(selected.id);
+        if (!mounted) return;
+        setState(() {
+          _species = selected.speciesType;
+          _showNameDialog = false;
+        });
+      },
+      itemBuilder: (context, index) {
+        final pagePlant = plants[index];
+        final isActive = index == activeIndex;
+        return Center(
+          child: AnimatedScale(
+            duration: const Duration(milliseconds: 220),
+            scale: isActive ? 1.0 : 0.92,
+            child: DynamicModelViewer(
+              glbUrl: pagePlant.modelUrl,
+              archetype: ArchetypeMapper.archetypeFromString(pagePlant.archetype),
+              species: pagePlant.speciesType,
+              colorTint: pagePlant.colorFilter != null
+                  ? _parseColor(pagePlant.colorFilter!)
+                  : null,
+              width: 280,
+              height: 300,
+            ),
+          ),
+        );
+      },
     );
   }
 

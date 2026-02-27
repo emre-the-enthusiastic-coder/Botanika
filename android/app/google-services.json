@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "868458108400",
+    "project_id": "botanika-2427e",
+    "storage_bucket": "botanika-2427e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:868458108400:android:87426372d3c22001e63935",
+        "android_client_info": {
+          "package_name": "com.botanika.botanika"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "868458108400-hnm5r8no6q5j6nevsr19bqoj79qm5mbs.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.botanika.botanika",
+            "certificate_hash": "606b9bd0c88fa1583f3e232013fe73756c3dba76"
+          }
+        },
+        {
+          "client_id": "868458108400-eioctahm00db3il04urjp9dchlh5qg2h.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCYVs_eJDV7Sch3zDdIlb6R3pVVLtSZsx0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "868458108400-eioctahm00db3il04urjp9dchlh5qg2h.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,8 +1,10 @@
 import 'dart:convert';
-import 'package:http/http.dart' as http;
+
+import 'package:dio/dio.dart';
 
 import '../core/constants/app_constants.dart';
 import '../core/models/plant_archetype.dart';
+import '../core/utils/api_client.dart';
 import '../core/utils/app_logger.dart';
 
 /// Status of a Meshy.ai 3D generation task.
@@ -55,30 +57,35 @@ class Generative3DService {
     }
 
     try {
-      final response = await http.post(
-        Uri.parse('${AppConstants.meshyApiBaseUrl}/image-to-3d'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $apiKey',
-        },
-        body: jsonEncode({
+      final response = await ApiClient.instance.post(
+        '${AppConstants.meshyApiBaseUrl}/image-to-3d',
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $apiKey',
+          },
+        ),
+        data: {
           'image_url': imageUrl,
           'should_texture': true,
           'ai_model': 'meshy-5',
           'topology': 'quad',
           'target_polycount': 30000,
-        }),
+        },
       );
 
       if (response.statusCode == 200 || response.statusCode == 202) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final dynamic responseData = response.data;
+        final data = responseData is Map<String, dynamic>
+            ? responseData
+            : jsonDecode(responseData as String) as Map<String, dynamic>;
         final taskId = data['result'] as String?;
         AppLogger.success('Generative3D: Task created → $taskId');
         return taskId;
       }
 
       AppLogger.error(
-        'Generative3D: Task creation failed (${response.statusCode}): ${response.body}',
+        'Generative3D: Task creation failed (${response.statusCode}): ${response.data}',
       );
       return null;
     } catch (e, st) {
@@ -97,15 +104,20 @@ class Generative3DService {
     }
 
     try {
-      final response = await http.get(
-        Uri.parse('${AppConstants.meshyApiBaseUrl}/image-to-3d/$taskId'),
-        headers: {
-          'Authorization': 'Bearer $apiKey',
-        },
+      final response = await ApiClient.instance.get(
+        '${AppConstants.meshyApiBaseUrl}/image-to-3d/$taskId',
+        options: Options(
+          headers: {
+            'Authorization': 'Bearer $apiKey',
+          },
+        ),
       );
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final dynamic responseData = response.data;
+        final data = responseData is Map<String, dynamic>
+            ? responseData
+            : jsonDecode(responseData as String) as Map<String, dynamic>;
         final status = data['status'] as String? ?? '';
         final progress = data['progress'] as int? ?? 0;
 
@@ -138,7 +150,7 @@ class Generative3DService {
 
           default: // PENDING
             AppLogger.info('Generative3D: Task $taskId pending');
-            return GenerationResult(
+            return const GenerationResult(
               status: GenerationStatus.pending,
               progress: 0,
             );

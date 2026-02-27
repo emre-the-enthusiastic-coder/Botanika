@@ -48,3 +48,15 @@ app.*.map.json
 .env
 .env.*
 *.env
+
+# Firebase Functions
+functions/node_modules/
+functions/.runtimeconfig.json
+
+# Android signing — NEVER commit keystore credentials
+android/key.properties
+*.jks
+*.keystore
+
+# Obfuscation symbol maps (upload to Crashlytics, not to git)
+build/debug-info/

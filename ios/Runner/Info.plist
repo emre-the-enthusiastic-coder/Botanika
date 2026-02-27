@@ -45,5 +45,9 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Botanika needs camera access to scan and identify your plant.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Botanika needs photo library access to pick a plant photo for identification.</string>
 </dict>
 </plist>
