@@ -25,6 +25,7 @@ class GreenhouseScreen extends ConsumerStatefulWidget {
 
 class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
   String _species = 'cactus';
+  String? _tempModelUrl;
   bool _showNameDialog = true;
   bool _isInitializing = true;
   bool _didInit = false;
@@ -64,6 +65,7 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
         ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
     if (args != null) {
       _species = args['species'] as String? ?? 'cactus';
+      _tempModelUrl = args['model_path'] as String?;
     }
     _didInit = true;
     _initializeScreen();
@@ -133,6 +135,7 @@ class _GreenhouseScreenState extends ConsumerState<GreenhouseScreen> {
     ref.read(greenhouseProvider.notifier).createPlant(
           species: _species,
           customName: name,
+          modelUrl: _tempModelUrl,
         );
   }
 

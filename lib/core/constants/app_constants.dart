@@ -8,9 +8,9 @@ class AppConstants {
   static const String appName = 'Botanika';
   static const String appVersion = '1.0.0';
 
-  // ── Plant.id API ──────────────────────────────────────────
-  static const String plantIdBaseUrl = 'https://api.plant.id/v3';
-  static String get plantIdProxyUrl => dotenv.env['PLANT_ID_PROXY_URL'] ?? '';
+  // ── Firebase Functions ────────────────────────────────────
+  static String get firebaseFunctionsBaseUrl =>
+      dotenv.env['FIREBASE_FUNCTIONS_BASE_URL'] ?? 'http://10.0.2.2:5001/YOUR_PROJECT/us-central1';
 
   // ── Meshy.ai API (Image-to-3D) ────────────────────────────
   static const String meshyApiBaseUrl = 'https://api.meshy.ai/openapi/v1';

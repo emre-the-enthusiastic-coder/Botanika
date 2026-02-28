@@ -9,13 +9,13 @@
  */
 
 const { onRequest } = require("firebase-functions/v2/https");
-const { genkit }    = require("genkit");
+const { genkit } = require("genkit");
 const { googleAI, gemini15Flash } = require("@genkit-ai/googleai");
 const { getStorage } = require("firebase-admin/storage");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
-const admin  = require("firebase-admin");
-const cors   = require("cors")({ origin: true });
-const fetch  = require("node-fetch");
+const admin = require("firebase-admin");
+const cors = require("cors")({ origin: true });
+const fetch = require("node-fetch");
 const logger = require("firebase-functions/logger");
 
 if (!admin.apps.length) admin.initializeApp();
@@ -44,19 +44,31 @@ async function verifyToken(req, res) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// 1. identifyPlantProxy
+// 1. analyzeAndGeneratePlantProxy
 //    POST { imageBase64: string }
-//    Returns { species: string|null, confidence: number|null, careNote: string }
+//    Returns { species: string, confidence: number, careNote: string, imageBase64: string }
 // ─────────────────────────────────────────────────────────────
-exports.identifyPlantProxy = onRequest(
-  { region: "us-central1", timeoutSeconds: 60, memory: "512MiB" },
+exports.analyzeAndGeneratePlantProxy = onRequest(
+  { region: "us-central1", timeoutSeconds: 120, memory: "512MiB" },
   async (req, res) => {
     return cors(req, res, async () => {
       if (req.method === "OPTIONS") { res.status(204).send(""); return; }
-      if (req.method !== "POST")   { res.status(405).json({ error: "Method not allowed" }); return; }
+      if (req.method !== "POST") { res.status(405).json({ error: "Method not allowed" }); return; }
 
-      const decoded = await verifyToken(req, res);
-      if (!decoded) return;
+      // We allow anonymous/guest users so they also pass the token if needed
+      // (The flutter side sends token if available)
+      const authHeader = req.headers.authorization || "";
+      let uid = "guest";
+      if (authHeader.startsWith("Bearer ")) {
+        try {
+          const decoded = await admin.auth().verifyIdToken(
+            authHeader.substring("Bearer ".length)
+          );
+          uid = decoded.uid;
+        } catch (e) {
+          logger.warn("Optional auth validation failed, continuing as guest");
+        }
+      }
 
       const { imageBase64 } = req.body ?? {};
       if (!imageBase64 || typeof imageBase64 !== "string") {
@@ -65,6 +77,7 @@ exports.identifyPlantProxy = onRequest(
       }
 
       try {
+        // Step 1: Identify the plant using Genkit (Google AI / Gemini 1.5 Flash)
         const { text } = await ai.generate({
           model: gemini15Flash,
           prompt: [
@@ -77,7 +90,7 @@ Analyze this plant image and respond ONLY with a JSON object (no markdown, no ex
   "confidence": <0.0 to 1.0>,
   "careNote": "<one-line care tip, max 12 words>"
 }
-If the image does not show a plant, return { "species": null, "scientificName": null, "confidence": 0, "careNote": null }`,
+If the image does not show a plant, return { "species": "unknown", "scientificName": null, "confidence": 0, "careNote": null }`,
             },
             {
               media: {
@@ -90,23 +103,42 @@ If the image does not show a plant, return { "species": null, "scientificName": 
 
         let parsed;
         try {
-          // Strip markdown code fences if Gemini wraps the output
           const clean = text.replace(/```json|```/g, "").trim();
           parsed = JSON.parse(clean);
         } catch {
           logger.warn("Gemini returned non-JSON plant response", { text });
-          res.status(200).json({ species: null, confidence: null, careNote: null });
-          return;
+          parsed = { species: "unknown", confidence: 0, careNote: "Mystery plant!" };
+        }
+
+        const species = parsed.species || "unknown";
+
+        // Step 2: Generate the Pixar-style character image using "nano banana" style phrase
+        // (Using a free generation API that returns an image, e.g., Pollinations AI)
+        const imagePrompt = `A Pixar-style 3D character of a ${species} plant in an anamorphic pot. Nano banana style, vibrant colors, 4k resolution, high quality.`;
+        const imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt)}?width=512&height=512&nologo=true`;
+
+        let generatedImageBase64 = null;
+        try {
+          const imgRes = await fetch(imageUrl);
+          if (imgRes.ok) {
+            const buffer = await imgRes.arrayBuffer();
+            generatedImageBase64 = Buffer.from(buffer).toString('base64');
+          } else {
+            logger.warn("Image generation failed", imgRes.status);
+          }
+        } catch (imgErr) {
+          logger.error("Error fetching generated image", imgErr);
         }
 
         res.status(200).json({
-          species:        parsed.species        ?? null,
+          species: species,
           scientificName: parsed.scientificName ?? null,
-          confidence:     parsed.confidence     ?? null,
-          careNote:       parsed.careNote       ?? null,
+          confidence: parsed.confidence ?? null,
+          careNote: parsed.careNote ?? null,
+          imageBase64: generatedImageBase64,
         });
       } catch (err) {
-        logger.error("identifyPlantProxy error", err);
+        logger.error("analyzeAndGeneratePlantProxy error", err);
         res.status(500).json({ error: "Internal server error" });
       }
     });
@@ -128,7 +160,7 @@ exports.generate3dProxy = onRequest(
   async (req, res) => {
     return cors(req, res, async () => {
       if (req.method === "OPTIONS") { res.status(204).send(""); return; }
-      if (req.method !== "POST")   { res.status(405).json({ error: "Method not allowed" }); return; }
+      if (req.method !== "POST") { res.status(405).json({ error: "Method not allowed" }); return; }
 
       const decoded = await verifyToken(req, res);
       if (!decoded) return;
@@ -159,8 +191,8 @@ exports.generate3dProxy = onRequest(
           // Example HuggingFace Inference call (TripoSR is image-to-3D)
           // Requires the scan image bytes — stored in Storage at:
           // gs://{bucket}/scans/{uid}/{plantId}.jpg
-          const bucket  = getStorage().bucket();
-          const scanRef  = bucket.file(`scans/${uid}/${plantId}.jpg`);
+          const bucket = getStorage().bucket();
+          const scanRef = bucket.file(`scans/${uid}/${plantId}.jpg`);
           const [scanExists] = await scanRef.exists();
 
           if (scanExists) {
@@ -181,8 +213,8 @@ exports.generate3dProxy = onRequest(
 
             if (hfRes.ok) {
               const glbBuffer = Buffer.from(await hfRes.arrayBuffer());
-              const destPath  = `models/${uid}/${plantId}.glb`;
-              const destFile  = bucket.file(destPath);
+              const destPath = `models/${uid}/${plantId}.glb`;
+              const destFile = bucket.file(destPath);
               await destFile.save(glbBuffer, { contentType: "model/gltf-binary" });
               await destFile.makePublic();
               glbUrl = `https://storage.googleapis.com/${bucket.name}/${destPath}`;
@@ -196,20 +228,20 @@ exports.generate3dProxy = onRequest(
         // Step 2 — Update Firestore regardless (even if GLB failed → mark pending again)
         const db = getFirestore();
         const plantRef = db.collection("users").doc(uid)
-                           .collection("plants").doc(plantId);
+          .collection("plants").doc(plantId);
 
         if (glbUrl) {
           await plantRef.update({
-            modelUrl:    glbUrl,
+            modelUrl: glbUrl,
             modelStatus: "3d_ready",
-            updatedAt:   FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
           });
           logger.info(`Plant ${plantId} marked as 3d_ready`);
         } else {
           // GLB not generated — reset to pending so UI shows Tier-1 image
           await plantRef.update({
             modelStatus: "pending",
-            updatedAt:   FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
           });
           logger.warn(`Plant ${plantId} reset to pending (GLB generation failed)`);
         }

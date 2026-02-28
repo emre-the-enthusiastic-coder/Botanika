@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:model_viewer_plus/model_viewer_plus.dart';
 
@@ -38,8 +39,10 @@ class DynamicModelViewer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Tier 2: personalised 3D model ready
     if (modelStatus == '3d_ready' && glbUrl != null && glbUrl!.isNotEmpty) {
+      if (glbUrl!.toLowerCase().endsWith('.jpg') || glbUrl!.toLowerCase().endsWith('.png')) {
+        return _buildImageViewer();
+      }
       return _build3DViewer();
     }
 
@@ -82,7 +85,28 @@ class DynamicModelViewer extends StatelessWidget {
     );
   }
 
-  // ── Tier 2 ────────────────────────────────────────────────
+  // ── Image Viewer (Tier 2 for 2D Generation) ───────────────
+
+  Widget _buildImageViewer() {
+    AppLogger.info('DynamicModelViewer: Rendering Image → $glbUrl');
+    final isNetwork = glbUrl!.startsWith('http');
+    
+    return SizedBox(
+      width: width,
+      height: height,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: isNetwork 
+          ? Image.network(glbUrl!, fit: BoxFit.cover)
+          : Image.asset(glbUrl!, fit: BoxFit.cover, errorBuilder: (context, error, stackTrace) {
+               // Fallback if the path is a local file path
+               return Image.file(File(glbUrl!), fit: BoxFit.cover);
+            }),
+      ),
+    );
+  }
+
+  // ── Tier 2 (3D) ───────────────────────────────────────────
 
   Widget _build3DViewer() {
     AppLogger.info('DynamicModelViewer: Rendering GLB → $glbUrl');

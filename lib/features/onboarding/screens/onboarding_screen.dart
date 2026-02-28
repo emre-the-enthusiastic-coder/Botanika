@@ -14,6 +14,8 @@ import '../../../core/utils/test_gesture_detector.dart';
 import '../../../shared/widgets/game_bottom_nav.dart';
 import '../../../shared/widgets/gradient_background.dart';
 import '../../../services/archetype_mapper.dart';
+import '../../../services/genkit_service.dart';
+import '../../../core/utils/app_logger.dart';
 import '../providers/onboarding_providers.dart';
 import '../widgets/scan_animation_dialog.dart';
 import '../widgets/poof_reveal_overlay.dart';
@@ -181,18 +183,35 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen>
       return;
     }
 
-    // 3. Mocked AI Analysis (Temporary until Genkit is connected)
+    // 3. AI Analysis with Genkit (Identify + Generate Avatar)
     notifier.setScanning();
     if (!mounted) return;
 
     _showScanDialog();
 
-    // Simulating network delay for AI processing
-    await Future.delayed(const Duration(seconds: 2));
-    
-    // For now, always detect a cactus
-    const detectedSpecies = 'cactus';
-    final species = _normalizeSpeciesForGameplay(detectedSpecies);
+    String species = 'unknown';
+    String? finalImageUrl;
+
+    try {
+      final result = await GenkitService.analyzeAndGeneratePlant(compressed);
+      
+      // Map to archetype for any default behaviors
+      species = _normalizeSpeciesForGameplay(result.species);
+
+      if (result.imageBytes != null) {
+        // We use a temporary plant ID or let the greenhouse handle DB insertion.
+        // But for testing purposes, since we don't have plantId yet, we can use a timestamp
+        final tempId = DateTime.now().millisecondsSinceEpoch.toString();
+        finalImageUrl = await GenkitService.saveGeneratedImage(result.imageBytes!, tempId);
+      }
+    } catch (e) {
+      AppLogger.error('Scan pipeline error', e);
+      if (mounted) {
+        Navigator.of(context).pop(); // close dialog
+        notifier.setError('Could not analyze plant. Let us try again.');
+      }
+      return;
+    }
 
     // 4. Close scan dialog
     if (mounted) Navigator.of(context).pop();
@@ -209,7 +228,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen>
       AppRouter.greenhouse,
       arguments: {
         'species': species,
-        'model_path': _resolveModelPath(species),
+        // We pass the generated character image path here instead of the 3D model
+        'model_path': finalImageUrl ?? _resolveModelPath(species),
+        'is_image': true, // flag to inform greenhouse this is an image, not a GLB
       },
     );
   }

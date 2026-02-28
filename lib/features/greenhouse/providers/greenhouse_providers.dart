@@ -121,33 +121,14 @@ class GreenhouseNotifier extends StateNotifier<GreenhouseState> {
     });
   }
 
-  /// Trigger async 3D model generation via Genkit Cloud Function.
-  Future<void> _triggerModelGeneration(PlantModel plant, String uid) async {
-    final proxyUrl = dotenv.env['PLANT_ID_PROXY_URL'] ?? '';
-    if (proxyUrl.isEmpty) return;
-    // The 3D generation endpoint is at /generate3d
-    final genUrl = proxyUrl.replaceAll('identifyPlantProxy', 'generate3dProxy');
-    try {
-      await PlantRepository.markGenerating(uid: uid, plantId: plant.id);
-      final dio = Dio();
-      await dio.post(genUrl, data: {
-        'plantId': plant.id,
-        'uid': uid,
-        'speciesType': plant.speciesType,
-        'customName': plant.customName,
-      });
-      AppLogger.info('3D generation triggered for ${plant.customName}');
-    } catch (e, st) {
-      AppLogger.warning('3D generation trigger failed (non-fatal)');
-      AppLogger.error('generate3d error', e, st);
-    }
-  }
+
 
   /// Create a brand-new plant in Firestore + local cache.
-  /// Immediately shows Tier 1 image, then triggers async 3D generation.
+  /// Immediately uses Genkit image if available.
   Future<void> createPlant({
     required String species,
     required String customName,
+    String? modelUrl,
   }) async {
     final archetypeResult = ArchetypeMapper.mapSpecies(species);
     final archetypeKey = ArchetypeMapper.archetypeToString(archetypeResult.archetype);
@@ -159,6 +140,7 @@ class GreenhouseNotifier extends StateNotifier<GreenhouseState> {
 
     String uid = const Uuid().v4(); // offline fallback id
     PlantModel plant;
+    final initialModelStatus = modelUrl != null ? '3d_ready' : 'pending';
 
     try {
       uid = await GuestAuthService.ensureGuestUser();
@@ -169,6 +151,10 @@ class GreenhouseNotifier extends StateNotifier<GreenhouseState> {
         archetype: archetypeKey,
         colorFilter: colorHex,
       );
+      if (modelUrl != null) {
+        await PlantRepository.setModelUrl(uid: uid, plantId: plant.id, modelUrl: modelUrl);
+        plant = plant.copyWith(modelUrl: modelUrl, modelStatus: '3d_ready');
+      }
     } catch (e, st) {
       AppLogger.warning('Firestore createPlant failed — offline plant created');
       AppLogger.error('createPlant error', e, st);
@@ -180,7 +166,8 @@ class GreenhouseNotifier extends StateNotifier<GreenhouseState> {
         customName: customName,
         archetype: archetypeKey,
         colorFilter: colorHex,
-        modelStatus: 'pending',
+        modelUrl: modelUrl,
+        modelStatus: initialModelStatus,
         createdAt: now,
         updatedAt: now,
       );
@@ -200,9 +187,8 @@ class GreenhouseNotifier extends StateNotifier<GreenhouseState> {
       speechText: _greetingFor(species),
     );
 
-    // Tier 2: start real-time listener + trigger async 3D generation
+    // Tier 2: start real-time listener if not generated yet (backward compatible)
     _listenToModelUpdates(uid, plant.id);
-    _triggerModelGeneration(plant, uid); // fire-and-forget
   }
 
   Future<void> selectPlant(String plantId) async {
